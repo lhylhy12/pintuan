@@ -13,6 +13,8 @@ import java.util.List;
 @Mapper
 public interface IGroupBuyOrderListDao {
 
+    GroupBuyOrderList queryOrderForSettlement(GroupBuyOrderList request);
+
     void insert(GroupBuyOrderList groupBuyOrderListReq);
 
     GroupBuyOrderList queryGroupBuyOrderRecordByOutTradeNo(GroupBuyOrderList groupBuyOrderListReq);

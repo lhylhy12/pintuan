@@ -16,7 +16,7 @@ import cn.bugstack.infrastructure.dao.po.GroupBuyOrder;
 import cn.bugstack.infrastructure.dao.po.GroupBuyOrderList;
 import cn.bugstack.infrastructure.dao.po.NotifyTask;
 import cn.bugstack.infrastructure.dcc.DCCService;
-import cn.bugstack.infrastructure.redis.IRedisService;
+import cn.bugstack.infrastructure.redis.TeamStockRedisService;
 import cn.bugstack.types.common.Constants;
 import cn.bugstack.types.enums.ActivityStatusEnumVO;
 import cn.bugstack.types.enums.GroupBuyOrderEnumVO;
@@ -36,7 +36,6 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -66,7 +65,7 @@ public class TradeRepository implements ITradeRepository {
     private String topic_team_refund;
 
     @Resource
-    private IRedisService redisService;
+    private TeamStockRedisService teamStockRedisService;
 
     @Override
     public MarketPayOrderEntity queryMarketPayOrderEntityByOutTradeNo(String userId, String outTradeNo) {
@@ -241,6 +240,12 @@ public class TradeRepository implements ITradeRepository {
         NotifyConfigVO notifyConfigVO = groupBuyTeamEntity.getNotifyConfigVO();
         TradePaySuccessEntity tradePaySuccessEntity = groupBuyTeamSettlementAggregate.getTradePaySuccessEntity();
 
+        // 先锁团行，再锁订单行，串行化同团结算并统一锁顺序。
+        GroupBuyOrder currentTeam = groupBuyOrderDao.queryGroupBuyTeamForUpdate(groupBuyTeamEntity.getTeamId());
+        if (currentTeam == null) {
+            throw new AppException(ResponseCode.UPDATE_ZERO);
+        }
+
         // 1. 更新拼团订单明细状态
         GroupBuyOrderList groupBuyOrderListReq = new GroupBuyOrderList();
         groupBuyOrderListReq.setUserId(userEntity.getUserId());
@@ -249,6 +254,10 @@ public class TradeRepository implements ITradeRepository {
 
         int updateOrderListStatusCount = groupBuyOrderListDao.updateOrderStatus2COMPLETE(groupBuyOrderListReq);
         if (1 != updateOrderListStatusCount) {
+            GroupBuyOrderList existing = groupBuyOrderListDao.queryOrderForSettlement(groupBuyOrderListReq);
+            if (existing != null && TradeOrderStatusEnumVO.COMPLETE.getCode().equals(existing.getStatus())) {
+                return null; // 支付回调幂等：不重复增加人数或生成任务
+            }
             throw new AppException(ResponseCode.UPDATE_ZERO);
         }
 
@@ -258,16 +267,8 @@ public class TradeRepository implements ITradeRepository {
             throw new AppException(ResponseCode.UPDATE_ZERO);
         }
 
-        // 3. 更新拼团完成状态
-        // 【面试题，这个地方可能会有一个并发情况，就是多个用户拿到的 groupBuyTeamEntity.getCompleteCount() 是同一个值怎么办？】
-        // 【方式1；可以给调用 settlementMarketPayOrder 结算方法的地方，添加一个分布式锁，让结算只能顺序执行】
-        // 【方式2；这部分结算，只做数据库的更新操作，以及发送mq，之后在消费mq的地方，做结算。】
-        // 【方式3；增加一个定时job任务补偿，检索订单量够，但没有结算的拼团组队记录】
-        if (groupBuyTeamEntity.getTargetCount() - groupBuyTeamEntity.getCompleteCount() == 1) {
-            int updateOrderStatusCount = groupBuyOrderDao.updateOrderStatus2COMPLETE(groupBuyTeamEntity.getTeamId());
-            if (1 != updateOrderStatusCount) {
-                throw new AppException(ResponseCode.UPDATE_ZERO);
-            }
+        // 3. 由SQL基于最新人数完成状态流转，只有获胜事务创建通知任务。
+        if (1 == groupBuyOrderDao.updateOrderStatus2COMPLETE(groupBuyTeamEntity.getTeamId())) {
 
             // 查询拼团交易完成外部单号列表
             List<String> outTradeNoList = groupBuyOrderListDao.queryGroupBuyCompleteOrderOutTradeNoListByTeamId(groupBuyTeamEntity.getTeamId());
@@ -307,7 +308,7 @@ public class TradeRepository implements ITradeRepository {
 
     @Override
     public boolean isSCBlackIntercept(String source, String channel) {
-        return dccService.isSCBlackIntercept(source, channel);
+        return dccService.isSCBlackIntercept(source, channel);//dcc配置指定拦截xx渠道
     }
 
     @Override
@@ -382,45 +383,20 @@ public class TradeRepository implements ITradeRepository {
      * 关于 Redis 独占锁和无锁化设计；<a href="https://bugstack.cn/md/road-map/redis.html">Redis 缓存、加锁(独占/分段)、发布/订阅，常用特性的使用和高级编码操作</a>
      */
     @Override
-    public boolean occupyTeamStock(String teamStockKey, String recoveryTeamStockKey, Integer target, Integer validTime) {
-        // 失败恢复量
-        Long recoveryCount = redisService.getAtomicLong(recoveryTeamStockKey);
-        recoveryCount = null == recoveryCount ? 0 : recoveryCount;
-
-        // 1. incr 得到值，与总量和恢复量做对比。恢复量为系统失败时候记录的量。
-        // 2. 从有组队量开始，相当于已经有了一个占用量，所以要 +1
-        long occupy = redisService.incr(teamStockKey) + 1;
-
-        if (occupy > target + recoveryCount) {
-            // 超出库存限制时，需要将已经增加的库存减回去，避免库存泄漏
-            redisService.decr(teamStockKey);
-            return false;
-        }
-
-        // 1. 给每个产生的值加锁为兜底设计，虽然incr操作是原子的，基本不会产生一样的值。但在实际生产中，遇到过集群的运维配置问题，以及业务运营配置数据问题，导致incr得到的值相同。
-        // 2. validTime + 60分钟，是一个延后时间的设计，让数据保留时间稍微长一些，便于排查问题。
-        String lockKey = teamStockKey + Constants.UNDERLINE + occupy;
-        Boolean lock = redisService.setNx(lockKey, validTime + 60, TimeUnit.MINUTES);
-
-        if (!lock) {
-            log.info("组队库存加锁失败 {}", lockKey);
-        }
-
-        return lock;
+    public boolean occupyTeamStock(String teamId, String teamStockKey, String recoveryTeamStockKey, Integer target, Integer validTime) {
+        return teamStockRedisService.occupy(teamId, teamStockKey, recoveryTeamStockKey, target, validTime);
     }
 
     @Override
     public void recoveryTeamStock(String recoveryTeamStockKey, Integer validTime) {
-        // 首次组队拼团，是没有 teamId 的，所以不需要这个做处理。
-        if (StringUtils.isBlank(recoveryTeamStockKey)) return;
-
-        redisService.incr(recoveryTeamStockKey);
+        teamStockRedisService.recoverFailure(recoveryTeamStockKey, validTime);
     }
 
     @Override
     @Transactional(timeout = 5000)
     public NotifyTaskEntity unpaid2Refund(GroupBuyRefundAggregate groupBuyRefundAggregate) {
         TradeRefundOrderEntity tradeRefundOrderEntity = groupBuyRefundAggregate.getTradeRefundOrderEntity();
+        lockRefundTeam(tradeRefundOrderEntity.getTeamId());
         GroupBuyProgressVO groupBuyProgress = groupBuyRefundAggregate.getGroupBuyProgress();
 
         GroupBuyOrderList groupBuyOrderListReq = new GroupBuyOrderList();
@@ -480,6 +456,7 @@ public class TradeRepository implements ITradeRepository {
     @Transactional(timeout = 5000)
     public NotifyTaskEntity paid2Refund(GroupBuyRefundAggregate groupBuyRefundAggregate) {
         TradeRefundOrderEntity tradeRefundOrderEntity = groupBuyRefundAggregate.getTradeRefundOrderEntity();
+        lockRefundTeam(tradeRefundOrderEntity.getTeamId());
         GroupBuyProgressVO groupBuyProgress = groupBuyRefundAggregate.getGroupBuyProgress();
 
         GroupBuyOrderList groupBuyOrderListReq = new GroupBuyOrderList();
@@ -540,6 +517,7 @@ public class TradeRepository implements ITradeRepository {
     @Transactional(timeout = 5000)
     public NotifyTaskEntity paidTeam2Refund(GroupBuyRefundAggregate groupBuyRefundAggregate) {
         TradeRefundOrderEntity tradeRefundOrderEntity = groupBuyRefundAggregate.getTradeRefundOrderEntity();
+        lockRefundTeam(tradeRefundOrderEntity.getTeamId());
         GroupBuyProgressVO groupBuyProgress = groupBuyRefundAggregate.getGroupBuyProgress();
         GroupBuyOrderEnumVO groupBuyOrderEnumVO = groupBuyRefundAggregate.getGroupBuyOrderEnumVO();
 
@@ -602,38 +580,20 @@ public class TradeRepository implements ITradeRepository {
                 .notifyMQ(notifyTask.getNotifyMQ())
                 .notifyCount(notifyTask.getNotifyCount())
                 .parameterJson(notifyTask.getParameterJson())
+                .uuid(notifyTask.getUuid())
                 .build();
     }
 
     @Override
     public void refund2AddRecovery(String recoveryTeamStockKey, String orderId) {
-        // 如果恢复库存key为空，直接返回
-        if (StringUtils.isBlank(recoveryTeamStockKey) || StringUtils.isBlank(orderId)) {
-            return;
-        }
+        teamStockRedisService.recoverRefund(recoveryTeamStockKey, orderId);
+    }
 
-        // 使用orderId作为锁的key，避免同一订单重复恢复库存
-        String lockKey = "refund_lock_" + orderId;
-        
-        // 尝试获取分布式锁，防止重复操作 30天过期
-        Boolean lockAcquired = redisService.setNx(lockKey, 30 * 24 * 60 * 60 * 1000L, TimeUnit.MINUTES);
-        
-        if (!lockAcquired) {
-            log.warn("订单 {} 恢复库存操作已在进行中，跳过重复操作", orderId);
-            return;
+    private void lockRefundTeam(String teamId) {
+        // 与锁单、结算一致：先锁团行再更新明细，避免不同流程相反的加锁顺序。
+        if (groupBuyOrderDao.queryGroupBuyTeamForUpdate(teamId) == null) {
+            throw new AppException(ResponseCode.UPDATE_ZERO);
         }
-
-        try {
-            // 在锁保护下执行库存恢复操作
-            redisService.incr(recoveryTeamStockKey);
-            log.info("订单 {} 恢复库存成功，恢复库存key: {}", orderId, recoveryTeamStockKey);
-        } catch (Exception e) {
-            log.error("订单 {} 恢复库存失败，恢复库存key: {}", orderId, recoveryTeamStockKey, e);
-            // 如果抛异常则释放锁，允许MQ重新消费恢复库存
-            redisService.remove(lockKey);
-            throw e;
-        }
-
     }
 
     @Override

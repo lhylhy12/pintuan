@@ -26,8 +26,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class TradeLockRuleFilterFactory {
 
-    private static final String teamStockKey = "group_buy_market_team_stock_key_";
-
     @Bean("tradeRuleFilter")//Spring Boot 启动时，先创建三个过滤器 Bean
     public BusinessLinkedList<TradeLockRuleCommandEntity, DynamicContext, TradeLockRuleFilterBackEntity> tradeRuleFilter(
             ActivityUsabilityRuleFilter activityUsabilityRuleFilter,
@@ -68,11 +66,12 @@ public class TradeLockRuleFilterFactory {
     }
 
     public static String generateTeamStockKey(Long activityId, String teamId){
-        return teamStockKey + activityId + "_" + teamId;
+        // 同一团的Lua多键使用同一个Redis Cluster hash tag；版本键隔离旧计数。
+        return "group_buy_market:stock:v2:{" + activityId + "_" + teamId + "}:occupied";
     }
 
     public static String generateRecoveryTeamStockKey(Long activityId, String teamId) {
-        return teamStockKey + activityId + "_" + teamId + "_recovery";
+        return generateTeamStockKey(activityId, teamId) + ":recovery";
     }
 
 }

@@ -34,7 +34,7 @@ public class TradePort implements ITradePort {
         RLock lock = redisService.getLock(notifyTask.lockKey());
         try {
             // group-buy-market 拼团服务端会被部署到多台应用服务器上，那么就会有很多任务一起执行。这个时候要进行抢占，避免被多次执行
-            if (lock.tryLock(3, 0, TimeUnit.SECONDS)) {
+            if (lock.tryLock(3, TimeUnit.SECONDS)) {
                 try {
                     // 回调方式 HTTP
                     if (NotifyTypeEnumVO.HTTP.getCode().equals(notifyTask.getNotifyType())) {
@@ -58,8 +58,10 @@ public class TradePort implements ITradePort {
                 }
             }
             return NotifyTaskHTTPEnumVO.NULL.getCode();
-        } catch (Exception e) {
+        } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return NotifyTaskHTTPEnumVO.ERROR.getCode();
+        } catch (Exception e) {
             return NotifyTaskHTTPEnumVO.ERROR.getCode();
         }
     }

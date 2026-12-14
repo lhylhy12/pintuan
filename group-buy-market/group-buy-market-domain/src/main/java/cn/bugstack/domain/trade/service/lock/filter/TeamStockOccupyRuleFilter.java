@@ -45,7 +45,7 @@ public class TeamStockOccupyRuleFilter implements ILogicHandler<TradeLockRuleCom
         String teamStockKey = dynamicContext.generateTeamStockKey(teamId);
         String recoveryTeamStockKey = dynamicContext.generateRecoveryTeamStockKey(teamId);
 
-        boolean status = repository.occupyTeamStock(teamStockKey, recoveryTeamStockKey, target, validTime);
+        boolean status = repository.occupyTeamStock(teamId, teamStockKey, recoveryTeamStockKey, target, validTime);
 
         if (!status) {
             log.warn("交易规则过滤-组队库存校验{} activityId:{} 抢占失败:{}", requestParameter.getUserId(), requestParameter.getActivityId(), teamStockKey);

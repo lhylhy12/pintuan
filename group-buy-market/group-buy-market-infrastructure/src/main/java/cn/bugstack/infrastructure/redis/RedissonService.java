@@ -6,6 +6,9 @@ import org.springframework.stereotype.Service;
 import javax.annotation.Resource;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.List;
+import java.util.ArrayList;
+import org.redisson.client.codec.StringCodec;
 
 /**
  * Redis 服务 - Redisson
@@ -17,6 +20,14 @@ public class RedissonService implements IRedisService {
 
     @Resource
     private RedissonClient redissonClient;
+
+    @Override
+    public long evalLong(String script, List<String> keys, Object... args) {
+        Number result = redissonClient.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_WRITE, script, RScript.ReturnType.INTEGER,
+                new ArrayList<Object>(keys), args);
+        return result.longValue();
+    }
 
     public <T> void setValue(String key, T value) {
         redissonClient.<T>getBucket(key).set(value);

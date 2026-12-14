@@ -15,4 +15,8 @@
         values (#{tagId}, #{userId}, now(), now())
     </insert>
 
+    <select id="countMember" resultType="java.lang.Integer">
+        select count(*) from crowd_tags_detail
+        where tag_id = #{tagId} and user_id = #{userId}
+    </select>
 </mapper>

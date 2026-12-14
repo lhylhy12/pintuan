@@ -26,6 +26,8 @@ public interface IGroupBuyOrderDao {
 
     GroupBuyOrder queryGroupBuyTeamByTeamId(String teamId);
 
+    GroupBuyOrder queryGroupBuyTeamForUpdate(String teamId);
+
     List<GroupBuyOrder> queryGroupBuyTeamByTeamIds(@Param("teamIds") Set<String> teamIds);
 
     int updateAddCompleteCount(String teamId);

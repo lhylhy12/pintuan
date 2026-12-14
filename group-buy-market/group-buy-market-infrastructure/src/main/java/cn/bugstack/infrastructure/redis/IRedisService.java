@@ -2,11 +2,8 @@ package cn.bugstack.infrastructure.redis;
 
 import org.redisson.api.*;
 
-import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.TimeUnit;
+import java.util.List;
 
 /**
  * Redis 服务
@@ -14,6 +11,9 @@ import java.util.concurrent.TimeUnit;
  * @author Fuzhengwei bugstack.cn @小傅哥
  */
 public interface IRedisService {
+
+    /** 使用StringCodec执行返回整数的Lua脚本，keys必须属于同一个Cluster槽。 */
+    long evalLong(String script, List<String> keys, Object... args);
 
     /**
      * 设置指定 key 的值
@@ -272,18 +272,5 @@ public interface IRedisService {
     Boolean setNx(String key, long expired, TimeUnit timeUnit);
 
     RBitSet getBitSet(String key);
-
-    default int getIndexFromUserId(String userId) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] hashBytes = md.digest(userId.getBytes(StandardCharsets.UTF_8));
-            // 将哈希字节数组转换为正整数
-            BigInteger bigInt = new BigInteger(1, hashBytes);
-            // 取模以确保索引在合理范围内
-            return bigInt.mod(BigInteger.valueOf(Integer.MAX_VALUE)).intValue();
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("MD5 algorithm not found", e);
-        }
-    }
 
 }

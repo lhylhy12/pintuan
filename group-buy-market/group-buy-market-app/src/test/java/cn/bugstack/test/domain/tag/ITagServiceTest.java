@@ -5,7 +5,7 @@ import cn.bugstack.infrastructure.redis.IRedisService;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.redisson.api.RBitSet;
+import cn.bugstack.infrastructure.redis.CrowdTagCache;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.junit4.SpringRunner;
 
@@ -32,17 +32,16 @@ public class ITagServiceTest {
     }
 
     @Test
-    public void test_get_tag_bitmap() {
-        RBitSet bitSet = redisService.getBitSet("RQ_KJHKL98UU78H66554GFDV");
+    public void test_get_tag_set() {
+        String key = CrowdTagCache.key("RQ_KJHKL98UU78H66554GFDV");
         // 是否存在
-        log.info("xiaofuge 存在，预期结果为 true，测试结果:{}", bitSet.get(redisService.getIndexFromUserId("xiaofuge")));
-        log.info("gudebai 不存在，预期结果为 false，测试结果:{}", bitSet.get(redisService.getIndexFromUserId("gudebai")));
+        log.info("xiaofuge 存在，预期结果为 true，测试结果:{}", redisService.isSetMember(key, "xiaofuge"));
+        log.info("gudebai 不存在，预期结果为 false，测试结果:{}", redisService.isSetMember(key, "gudebai"));
     }
 
     @Test
-    public void test_null_tag_bitmap() {
-        RBitSet bitSet = redisService.getBitSet("null");
-        log.info("测试结果:{}", bitSet.isExists());
+    public void test_null_tag_set() {
+        log.info("测试结果:{}", redisService.isExists(CrowdTagCache.key("null")));
     }
 
 }

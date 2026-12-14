@@ -7,7 +7,7 @@ import cn.bugstack.infrastructure.dao.*;
 import cn.bugstack.infrastructure.dao.po.*;
 import cn.bugstack.infrastructure.dcc.DCCService;
 import cn.bugstack.infrastructure.redis.IRedisService;
-import org.redisson.api.RBitSet;
+import cn.bugstack.infrastructure.redis.CrowdTagCache;
 import org.springframework.stereotype.Repository;
 
 import javax.annotation.Resource;
@@ -38,6 +38,9 @@ public class ActivityRepository extends AbstractRepository implements IActivityR
     private IGroupBuyOrderDao groupBuyOrderDao;
     @Resource
     private IGroupBuyOrderListDao groupBuyOrderListDao;
+
+    @Resource
+    private CrowdTagCache crowdTagCache;
 
     @Override
     public GroupBuyActivityDiscountVO queryGroupBuyActivityDiscountVO(Long activityId) {
@@ -109,10 +112,7 @@ public class ActivityRepository extends AbstractRepository implements IActivityR
 
     @Override
     public boolean isTagCrowdRange(String tagId, String userId) {
-        RBitSet bitSet = redisService.getBitSet(tagId);
-        if (!bitSet.isExists()) return true;
-        // 判断用户是否存在人群中
-        return bitSet.get(redisService.getIndexFromUserId(userId));
+        return crowdTagCache.contains(tagId, userId);
     }
 
     @Override

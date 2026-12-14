@@ -8,8 +8,7 @@ import cn.bugstack.infrastructure.dao.ICrowdTagsJobDao;
 import cn.bugstack.infrastructure.dao.po.CrowdTags;
 import cn.bugstack.infrastructure.dao.po.CrowdTagsDetail;
 import cn.bugstack.infrastructure.dao.po.CrowdTagsJob;
-import cn.bugstack.infrastructure.redis.IRedisService;
-import org.redisson.api.RBitSet;
+import cn.bugstack.infrastructure.redis.CrowdTagCache;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 
@@ -31,7 +30,7 @@ public class TagRepository implements ITagRepository {
     private ICrowdTagsJobDao crowdTagsJobDao;
 
     @Resource
-    private IRedisService redisService;
+    private CrowdTagCache crowdTagCache;
 
     @Override
     public CrowdTagsJobEntity queryCrowdTagsJobEntity(String tagId, String batchId) {
@@ -62,9 +61,7 @@ public class TagRepository implements ITagRepository {
             // 忽略唯一索引冲突
         }
 
-        // 获取BitSet
-        RBitSet bitSet = redisService.getBitSet(tagId);
-        bitSet.set(redisService.getIndexFromUserId(userId), true);
+        crowdTagCache.add(tagId, userId);
     }
 
     @Override
